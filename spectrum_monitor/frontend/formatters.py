@@ -283,6 +283,40 @@ def render_localization_result(result: LocalizationResult) -> str:
         lines.append(f"  Quality Metrics:")
         lines.append(f"    Stations Used: {result.num_stations_used}")
         lines.append(f"    RMSE:          {result.rmse * 1e9:.2f} ns")
+        if result.iterations_run:
+            lines.append(f"    Iterations:    {result.iterations_run}")
+        if result.num_tdoa_measurements:
+            lines.append(f"    TDOA Pairs:    {result.num_tdoa_measurements - result.num_tdoa_rejected}/"
+                         f"{result.num_tdoa_measurements} used")
+
+    if hasattr(result, 'los_stations') and result.los_stations:
+        lines.append('')
+        lines.append(f"  LOS (Line-of-Sight) Stations: {', '.join(result.los_stations)}")
+
+    if hasattr(result, 'rejected_stations') and result.rejected_stations:
+        lines.append(f"  Rejected (Multipath) Stations: {', '.join(result.rejected_stations)}")
+
+    if hasattr(result, 'station_residuals_ns') and result.station_residuals_ns:
+        lines.append('')
+        lines.append(f"  Station Residuals (median absolute, ns):")
+        for sid in sorted(result.station_residuals_ns.keys()):
+            res = result.station_residuals_ns[sid]
+            if np.isnan(res) if isinstance(res, float) else False:
+                res_str = "N/A (rejected)"
+            else:
+                res_str = f"{res:.1f} ns"
+            marker = " ✓" if (hasattr(result, 'los_stations') and sid in result.los_stations) else ""
+            marker += " ✗" if (hasattr(result, 'rejected_stations') and sid in result.rejected_stations) else ""
+            lines.append(f"    {sid:<15}: {res_str}{marker}")
+
+    if hasattr(result, 'station_multipath_prob') and result.station_multipath_prob:
+        lines.append('')
+        lines.append(f"  Station Multipath Probability:")
+        for sid in sorted(result.station_multipath_prob.keys()):
+            prob = result.station_multipath_prob[sid]
+            bar = '█' * int(prob * 20) + '░' * (20 - int(prob * 20))
+            severity = "HIGH" if prob >= 0.6 else ("MED" if prob >= 0.3 else "LOW ")
+            lines.append(f"    {sid:<15}: [{bar}] {prob * 100:>5.1f}%  [{severity}]")
 
     if result.event_id:
         lines.append(f"  Event ID: {result.event_id}")

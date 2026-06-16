@@ -200,11 +200,101 @@ def test_tdoa_localization():
     print(f"  Estimated:  ({result.latitude:.4f}°, {result.longitude:.4f}°)")
     print(f"  Error:      lat={lat_error * 1000:.1f}m, lon={lon_error * 1000:.1f}m")
     print(f"  Stations:   {result.num_stations_used}, RMSE={result.rmse * 1e9:.2f}ns")
+    if hasattr(result, 'los_stations') and result.los_stations:
+        print(f"  LOS:        {', '.join(result.los_stations)}")
+    if hasattr(result, 'rejected_stations') and result.rejected_stations:
+        print(f"  Rejected:   {', '.join(result.rejected_stations)}")
 
     assert lat_error < 0.01
     assert lon_error < 0.01
 
     print("  OK: TDOA localization working")
+
+
+def test_multipath_mitigation():
+    print("--- Test Multipath Mitigation ---")
+    import numpy as np
+    import math
+    from spectrum_monitor.backend.tdoa_localization import (
+        TDOALocalizer, StationPosition, TDOAMeasurement, SPEED_OF_LIGHT
+    )
+
+    np.random.seed(777)
+
+    localizer_robust = TDOALocalizer(enable_multipath_rejection=True)
+    localizer_standard = TDOALocalizer(enable_multipath_rejection=False)
+
+    stations = [
+        StationPosition('los_1', 39.900, 116.400, 50),
+        StationPosition('los_2', 39.910, 116.410, 50),
+        StationPosition('los_3', 39.900, 116.410, 50),
+        StationPosition('los_4', 39.910, 116.400, 50),
+        StationPosition('nlos_1', 39.905, 116.388, 50),
+    ]
+
+    for s in stations:
+        localizer_robust.register_station(s)
+        localizer_standard.register_station(s)
+
+    target_lat, target_lon = 39.905, 116.405
+    target_ecef = StationPosition('target', target_lat, target_lon, 50).to_ecef()
+
+    measurements = []
+    station_ids = [s.station_id for s in stations]
+    station_ecef_map = {s.station_id: s.to_ecef() for s in stations}
+
+    for i in range(len(station_ids)):
+        for j in range(i + 1, len(station_ids)):
+            p1 = station_ecef_map[station_ids[i]]
+            p2 = station_ecef_map[station_ids[j]]
+            d1 = np.linalg.norm(target_ecef - p1)
+            d2 = np.linalg.norm(target_ecef - p2)
+            tdoa = (d2 - d1) / SPEED_OF_LIGHT
+
+            is_multipath = 'nlos_1' in (station_ids[i], station_ids[j])
+            if is_multipath:
+                tdoa += np.random.normal(3e-7, 8e-8)
+                peak_ratio = 1.15
+                mp_prob = 0.88
+            else:
+                tdoa += np.random.normal(0, 8e-10)
+                peak_ratio = 4.5
+                mp_prob = 0.04
+
+            measurements.append(TDOAMeasurement(
+                station_id_1=station_ids[i],
+                station_id_2=station_ids[j],
+                tdoa_seconds=float(tdoa),
+                correlation_peak_ratio=peak_ratio,
+                multipath_probability=mp_prob
+            ))
+
+    start = time.time()
+    r_robust = localizer_robust.localize(measurements)
+    r_std = localizer_standard.localize(measurements)
+    elapsed = time.time() - start
+
+    lat_err_r = abs(r_robust.latitude - target_lat) * 111000
+    lon_err_r = abs(r_robust.longitude - target_lon) * 111000
+    err_r = math.sqrt(lat_err_r ** 2 + lon_err_r ** 2)
+
+    lat_err_s = abs(r_std.latitude - target_lat) * 111000
+    lon_err_s = abs(r_std.longitude - target_lon) * 111000
+    err_s = math.sqrt(lat_err_s ** 2 + lon_err_s ** 2)
+
+    print(f"  Robust:   {err_r:.1f}m error  (LOS: {r_robust.los_stations}, rejected: {r_robust.rejected_stations})")
+    print(f"  Standard: {err_s:.1f}m error")
+    print(f"  Speed:    {elapsed * 1000:.1f} ms total")
+    improvement = (1 - err_r / err_s) * 100 if err_s > 0 else 0
+    print(f"  Improvement: {improvement:.1f}%")
+
+    assert r_robust.success, f"Robust failed: {r_robust.message}"
+    assert err_r < err_s, f"Robust ({err_r:.1f}m) not better than standard ({err_s:.1f}m)"
+    assert err_r < 300, f"Robust error too large: {err_r:.1f}m"
+    assert 'nlos_1' in r_robust.rejected_stations or 'nlos_1' not in r_robust.los_stations, \
+        "NLOS station should be rejected"
+
+    print("  OK: Multipath mitigation working")
 
 
 def main():
@@ -223,6 +313,8 @@ def main():
         test_interference_detection()
         print()
         test_tdoa_localization()
+        print()
+        test_multipath_mitigation()
         print()
         print("=" * 60)
         print("  ALL TESTS PASSED ✓")

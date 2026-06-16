@@ -4,6 +4,7 @@ import time
 import os
 import tempfile
 import csv
+import math
 
 from spectrum_monitor.backend.iq_data import IQDataImporter, IQDataBatch, IQData
 from spectrum_monitor.backend.spectrum_sensing import SpectrumProcessor
@@ -444,6 +445,206 @@ class TestTDOALocalization:
 
         result = localizer.localize(measurements)
         assert result.success is False
+
+
+class TestMultipathMitigation:
+    def test_multipath_station_rejection(self):
+        np.random.seed(42)
+
+        localizer = TDOALocalizer(enable_multipath_rejection=True)
+
+        stations = [
+            StationPosition('s_los_1', 39.900, 116.400, 50),
+            StationPosition('s_los_2', 39.910, 116.410, 50),
+            StationPosition('s_los_3', 39.900, 116.410, 50),
+            StationPosition('s_los_4', 39.910, 116.400, 50),
+            StationPosition('s_nlos_1', 39.905, 116.395, 50),
+            StationPosition('s_nlos_2', 39.895, 116.405, 50),
+        ]
+
+        for s in stations:
+            localizer.register_station(s)
+
+        target_lat = 39.905
+        target_lon = 116.405
+        target_pos = StationPosition('target', target_lat, target_lon, 50).to_ecef()
+
+        from spectrum_monitor.backend.tdoa_localization import TDOAMeasurement
+        measurements = []
+
+        los_stations = [s for s in stations if s.station_id.startswith('s_los')]
+        nlos_stations = [s for s in stations if s.station_id.startswith('s_nlos')]
+
+        for i in range(len(los_stations)):
+            for j in range(i + 1, len(los_stations)):
+                pos1 = los_stations[i].to_ecef()
+                pos2 = los_stations[j].to_ecef()
+                dist1 = np.linalg.norm(target_pos - pos1)
+                dist2 = np.linalg.norm(target_pos - pos2)
+                tdoa = (dist2 - dist1) / SPEED_OF_LIGHT + np.random.normal(0, 1e-9)
+                measurements.append(TDOAMeasurement(
+                    station_id_1=los_stations[i].station_id,
+                    station_id_2=los_stations[j].station_id,
+                    tdoa_seconds=float(tdoa),
+                    correlation_peak_ratio=5.0,
+                    multipath_probability=0.05
+                ))
+
+        for nlos in nlos_stations:
+            for los in los_stations[:2]:
+                pos1 = los.to_ecef()
+                pos2 = nlos.to_ecef()
+                dist1 = np.linalg.norm(target_pos - pos1)
+                dist2 = np.linalg.norm(target_pos - pos2)
+                tdoa = (dist2 - dist1) / SPEED_OF_LIGHT + np.random.normal(0, 1e-6)
+                measurements.append(TDOAMeasurement(
+                    station_id_1=los.station_id,
+                    station_id_2=nlos.station_id,
+                    tdoa_seconds=float(tdoa),
+                    correlation_peak_ratio=1.1,
+                    multipath_probability=0.85
+                ))
+
+        result = localizer.localize(measurements)
+
+        assert result.success is True
+        print(f"\nMultipath rejection test:")
+        print(f"  LOS stations: {result.los_stations}")
+        print(f"  Rejected stations: {result.rejected_stations}")
+        print(f"  Target: ({target_lat}, {target_lon})")
+        print(f"  Estimated: ({result.latitude:.5f}, {result.longitude:.5f})")
+        print(f"  Error: {(abs(result.latitude - target_lat) * 1000):.1f}m lat, "
+              f"{(abs(result.longitude - target_lon) * 1000):.1f}m lon")
+
+        lat_error_m = abs(result.latitude - target_lat) * 111000
+        lon_error_m = abs(result.longitude - target_lon) * 111000 * math.cos(math.radians(target_lat))
+
+        assert lat_error_m < 500, f"Latitude error too large: {lat_error_m:.1f}m"
+        assert lon_error_m < 500, f"Longitude error too large: {lon_error_m:.1f}m"
+
+        for nlos in nlos_stations:
+            assert nlos.station_id in result.rejected_stations or \
+                   nlos.station_id not in result.los_stations, \
+                   f"NLOS station {nlos.station_id} should be rejected"
+
+    def test_multipath_vs_standard_localization(self):
+        np.random.seed(123)
+
+        localizer_robust = TDOALocalizer(enable_multipath_rejection=True)
+        localizer_standard = TDOALocalizer(enable_multipath_rejection=False)
+
+        stations = [
+            StationPosition('s1', 39.900, 116.400, 50),
+            StationPosition('s2', 39.910, 116.410, 50),
+            StationPosition('s3', 39.900, 116.410, 50),
+            StationPosition('s4', 39.910, 116.400, 50),
+            StationPosition('s5_multipath', 39.905, 116.390, 50),
+        ]
+
+        for s in stations:
+            localizer_robust.register_station(s)
+            localizer_standard.register_station(s)
+
+        target_lat = 39.905
+        target_lon = 116.405
+        target_pos = StationPosition('target', target_lat, target_lon, 50).to_ecef()
+
+        from spectrum_monitor.backend.tdoa_localization import TDOAMeasurement
+
+        def make_measurements(add_multipath_bias=True):
+            meas = []
+            station_ids = [s.station_id for s in stations]
+            station_ecef = {s.station_id: s.to_ecef() for s in stations}
+
+            for i in range(len(station_ids)):
+                for j in range(i + 1, len(station_ids)):
+                    pos1 = station_ecef[station_ids[i]]
+                    pos2 = station_ecef[station_ids[j]]
+                    dist1 = np.linalg.norm(target_pos - pos1)
+                    dist2 = np.linalg.norm(target_pos - pos2)
+                    tdoa = (dist2 - dist1) / SPEED_OF_LIGHT
+
+                    noise_std = 1e-9
+                    is_multipath_pair = 's5_multipath' in [station_ids[i], station_ids[j]]
+
+                    if is_multipath_pair and add_multipath_bias:
+                        tdoa += np.random.normal(5e-7, 1e-7)
+                        peak_ratio = 1.2
+                        mp_prob = 0.9
+                    else:
+                        tdoa += np.random.normal(0, noise_std)
+                        peak_ratio = 4.0
+                        mp_prob = 0.05
+
+                    meas.append(TDOAMeasurement(
+                        station_id_1=station_ids[i],
+                        station_id_2=station_ids[j],
+                        tdoa_seconds=float(tdoa),
+                        correlation_peak_ratio=peak_ratio,
+                        multipath_probability=mp_prob
+                    ))
+            return meas
+
+        measurements = make_measurements(add_multipath_bias=True)
+
+        result_robust = localizer_robust.localize(measurements)
+        result_standard = localizer_standard.localize(measurements)
+
+        assert result_robust.success is True
+        assert result_standard.success is True
+
+        lat_err_robust = abs(result_robust.latitude - target_lat) * 111000
+        lon_err_robust = abs(result_robust.longitude - target_lon) * 111000
+        err_robust = math.sqrt(lat_err_robust ** 2 + lon_err_robust ** 2)
+
+        lat_err_std = abs(result_standard.latitude - target_lat) * 111000
+        lon_err_std = abs(result_standard.longitude - target_lon) * 111000
+        err_std = math.sqrt(lat_err_std ** 2 + lon_err_std ** 2)
+
+        print(f"\nRobust vs Standard localization comparison:")
+        print(f"  Robust:   {err_robust:.1f}m error (stations: {result_robust.los_stations}, "
+              f"rejected: {result_robust.rejected_stations})")
+        print(f"  Standard: {err_std:.1f}m error")
+        print(f"  Improvement: {(1 - err_robust / err_std) * 100:.1f}%")
+
+        assert err_robust < err_std, \
+            f"Robust localization ({err_robust:.1f}m) should outperform standard ({err_std:.1f}m)"
+        assert err_robust < 200, f"Robust error too large: {err_robust:.1f}m"
+
+    def test_tdoa_multipath_detection_metrics(self):
+        from spectrum_monitor.backend.tdoa_localization import TDOAMeasurement
+
+        good_meas = TDOAMeasurement(
+            's1', 's2', 1e-6,
+            correlation_peak_ratio=5.0,
+            multipath_probability=0.1
+        )
+        bad_meas = TDOAMeasurement(
+            's1', 's2', 1e-6,
+            correlation_peak_ratio=1.1,
+            multipath_probability=0.9
+        )
+
+        assert good_meas.is_los_candidate is True
+        assert bad_meas.is_los_candidate is False
+
+    def test_irls_weighted_residuals(self):
+        localizer = TDOALocalizer()
+
+        test_measurements = [1.0, 2.0, 100.0]
+        result = localizer._huber_weights(np.array(test_measurements), k=1.345)
+
+        assert result[0] == 1.0
+        assert result[1] == 1.0
+        assert result[2] < 1.0
+
+    def test_median_absolute_deviation(self):
+        localizer = TDOALocalizer()
+
+        values = [10, 12, 11, 1000, 9, 11, 10]
+        mad = localizer._median_absolute_deviation(values)
+
+        assert 0 < mad < 10
 
 
 if __name__ == '__main__':
