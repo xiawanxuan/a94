@@ -1,0 +1,231 @@
+syntax = "proto3";
+
+package spectrum_monitor;
+
+// IQ Data Service - receiving real-time IQ data streams from monitoring stations
+service IQDataService {
+    rpc StreamIQData(stream IQDataChunk) returns (StreamStatus);
+    rpc SendIQData(IQDataBatch) returns (SendStatus);
+    rpc GetStationStatus(StationId) returns (StationStatus);
+}
+
+// Spectrum Sensing Service - query spectrum occupancy and interference info
+service SpectrumService {
+    rpc GetSpectrumOccupancy(SpectrumQuery) returns (SpectrumOccupancy);
+    rpc GetInterferenceEvents(InterferenceQuery) returns (InterferenceEventList);
+    rpc GetPowerSpectralDensity(PSDQuery) returns (PSDData);
+    rpc GetRealtimeHeatmap(HeatmapQuery) returns (HeatmapData);
+}
+
+// TDOA Localization Service
+service LocalizationService {
+    rpc LocalizeInterference(LocalizationRequest) returns (LocalizationResult);
+    rpc GetLocalizationHistory(HistoryQuery) returns (LocalizationHistory);
+    rpc GetStationPositions(StationListQuery) returns (StationPositionList);
+}
+
+// ============================================================
+// IQ Data Messages
+// ============================================================
+
+message IQDataChunk {
+    string station_id = 1;
+    int64 timestamp = 2;
+    double center_frequency = 3;
+    double sample_rate = 4;
+    repeated float i_data = 5;
+    repeated float q_data = 6;
+}
+
+message IQDataBatch {
+    string station_id = 1;
+    int64 start_timestamp = 2;
+    int64 end_timestamp = 3;
+    double center_frequency = 4;
+    double sample_rate = 5;
+    int32 num_samples = 6;
+    repeated float i_data = 7;
+    repeated float q_data = 8;
+    string format = 9;
+}
+
+message StreamStatus {
+    bool success = 1;
+    string message = 2;
+    int64 samples_received = 3;
+}
+
+message SendStatus {
+    bool success = 1;
+    string message = 2;
+    int64 batch_id = 3;
+}
+
+message StationId {
+    string station_id = 1;
+}
+
+message StationStatus {
+    string station_id = 1;
+    bool online = 2;
+    double last_seen = 3;
+    double latitude = 4;
+    double longitude = 5;
+    double altitude = 6;
+    int64 total_samples = 7;
+    string current_frequency_band = 8;
+}
+
+// ============================================================
+// Spectrum Sensing Messages
+// ============================================================
+
+message SpectrumQuery {
+    int64 start_time = 1;
+    int64 end_time = 2;
+    double freq_min = 3;
+    double freq_max = 4;
+    repeated string station_ids = 5;
+}
+
+message SpectrumOccupancy {
+    int64 timestamp = 1;
+    double freq_min = 2;
+    double freq_max = 3;
+    repeated OccupancyBand bands = 4;
+    double total_occupied_bw = 5;
+    double occupancy_ratio = 6;
+}
+
+message OccupancyBand {
+    double freq_start = 1;
+    double freq_end = 2;
+    double max_power = 3;
+    double avg_power = 4;
+    string station_id = 5;
+    bool is_occupied = 6;
+}
+
+message InterferenceQuery {
+    int64 start_time = 1;
+    int64 end_time = 2;
+    double freq_min = 3;
+    double freq_max = 4;
+    double min_power_db = 5;
+    repeated string station_ids = 6;
+    int32 limit = 7;
+}
+
+message InterferenceEvent {
+    int64 event_id = 1;
+    int64 timestamp = 2;
+    double frequency = 3;
+    double bandwidth = 4;
+    double power_db = 5;
+    double baseline_power_db = 6;
+    double power_increase_db = 7;
+    repeated string station_ids = 8;
+    string severity = 9;
+    bool localized = 10;
+}
+
+message InterferenceEventList {
+    int32 total_events = 1;
+    repeated InterferenceEvent events = 2;
+}
+
+message PSDQuery {
+    string station_id = 1;
+    int64 timestamp = 2;
+    double freq_min = 3;
+    double freq_max = 4;
+}
+
+message PSDData {
+    string station_id = 1;
+    int64 timestamp = 2;
+    repeated double frequencies = 3;
+    repeated double power_db = 4;
+    double noise_floor = 5;
+}
+
+message HeatmapQuery {
+    int64 start_time = 1;
+    int64 end_time = 2;
+    double freq_min = 3;
+    double freq_max = 4;
+    int32 time_bins = 5;
+    int32 freq_bins = 6;
+}
+
+message HeatmapData {
+    int64 start_time = 1;
+    int64 end_time = 2;
+    double freq_min = 3;
+    double freq_max = 4;
+    repeated double time_axis = 5;
+    repeated double freq_axis = 6;
+    repeated double power_matrix = 7;
+    double max_power = 8;
+    double min_power = 9;
+}
+
+// ============================================================
+// TDOA Localization Messages
+// ============================================================
+
+message LocalizationRequest {
+    int64 event_id = 1;
+    double frequency = 2;
+    int64 timestamp = 3;
+    repeated TDOAMeasurement tdoa_measurements = 4;
+}
+
+message TDOAMeasurement {
+    string station_id_1 = 1;
+    string station_id_2 = 2;
+    double tdoa_seconds = 3;
+    double tdoa_uncertainty = 4;
+}
+
+message LocalizationResult {
+    bool success = 1;
+    string message = 2;
+    double latitude = 3;
+    double longitude = 4;
+    double altitude = 5;
+    double latitude_error = 6;
+    double longitude_error = 7;
+    int32 num_stations_used = 8;
+    double rmse = 9;
+    int64 event_id = 10;
+}
+
+message HistoryQuery {
+    int64 start_time = 1;
+    int64 end_time = 2;
+    repeated string station_ids = 3;
+    int32 limit = 4;
+}
+
+message LocalizationHistory {
+    int32 total_results = 1;
+    repeated LocalizationResult results = 2;
+}
+
+message StationListQuery {
+    repeated string station_ids = 1;
+}
+
+message StationPosition {
+    string station_id = 1;
+    double latitude = 2;
+    double longitude = 3;
+    double altitude = 4;
+    bool active = 5;
+}
+
+message StationPositionList {
+    int32 total_stations = 1;
+    repeated StationPosition stations = 2;
+}
