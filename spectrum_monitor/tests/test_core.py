@@ -647,5 +647,228 @@ class TestMultipathMitigation:
         assert 0 < mad < 10
 
 
+class TestSpectrumPrediction:
+    def test_generate_simulated_history(self):
+        from spectrum_monitor.backend.spectrum_prediction import SpectrumPredictor
+
+        predictor = SpectrumPredictor(
+            prediction_horizon_hours=1.0,
+            time_interval_minutes=5,
+            freq_bandwidth_mhz=1.0
+        )
+
+        records = predictor.generate_simulated_history(
+            station_id='test_station',
+            freq_min=1e9,
+            freq_max=1.005e9,
+            hours=24.0
+        )
+
+        assert len(records) > 0
+
+        for rec in records:
+            assert 'timestamp' in rec
+            assert 'bands' in rec
+            assert 'occupancy_ratio' in rec
+            assert rec['occupancy_ratio'] >= 0
+
+    def test_prepare_time_series(self):
+        from spectrum_monitor.backend.spectrum_prediction import SpectrumPredictor
+
+        predictor = SpectrumPredictor(
+            prediction_horizon_hours=1.0,
+            time_interval_minutes=5,
+            freq_bandwidth_mhz=1.0
+        )
+
+        records = predictor.generate_simulated_history(
+            station_id='test_station',
+            freq_min=1e9,
+            freq_max=1.005e9,
+            hours=24.0
+        )
+
+        ts_list = predictor.prepare_time_series(records, 'test_station', freq_min=1e9, freq_max=1.005e9)
+
+        assert len(ts_list) > 0
+
+        for ts in ts_list:
+            assert len(ts.timestamps) == len(ts.occupancy_ratios)
+            assert ts.center_frequency >= 1e9
+
+    def test_statistical_prediction(self):
+        from spectrum_monitor.backend.spectrum_prediction import SpectrumPredictor, PROPHET_AVAILABLE
+
+        predictor = SpectrumPredictor(
+            prediction_horizon_hours=1.0,
+            time_interval_minutes=5,
+            freq_bandwidth_mhz=1.0
+        )
+
+        records = predictor.generate_simulated_history(
+            station_id='test_station',
+            freq_min=1e9,
+            freq_max=1.005e9,
+            hours=24.0
+        )
+
+        result = predictor.predict(records, 'test_station', freq_min=1e9, freq_max=1.005e9)
+
+        assert result is not None
+        assert result.station_id == 'test_station'
+        assert len(result.band_predictions) > 0
+        assert result.num_future_steps > 0
+
+        for bp in result.band_predictions:
+            assert len(bp.occupancy_probabilities) == result.num_future_steps
+            assert np.all(bp.occupancy_probabilities >= 0)
+            assert np.all(bp.occupancy_probabilities <= 1)
+
+    def test_prediction_heatmap_data(self):
+        from spectrum_monitor.backend.spectrum_prediction import SpectrumPredictor
+
+        predictor = SpectrumPredictor(
+            prediction_horizon_hours=1.0,
+            time_interval_minutes=5,
+            freq_bandwidth_mhz=1.0
+        )
+
+        records = predictor.generate_simulated_history(
+            station_id='test_station',
+            freq_min=1e9,
+            freq_max=1.005e9,
+            hours=24.0
+        )
+
+        result = predictor.predict(records, 'test_station', freq_min=1e9, freq_max=1.005e9)
+
+        assert result is not None
+
+        freqs, timestamps, heatmap = result.get_heatmap_data()
+
+        assert len(freqs) > 0
+        assert len(timestamps) > 0
+        assert heatmap.shape[0] == len(freqs)
+        assert heatmap.shape[1] == len(timestamps)
+
+    def test_prediction_render_no_color(self):
+        from spectrum_monitor.backend.spectrum_prediction import SpectrumPredictor
+        from spectrum_monitor.frontend.formatters import render_prediction_heatmap
+
+        predictor = SpectrumPredictor(
+            prediction_horizon_hours=1.0,
+            time_interval_minutes=5,
+            freq_bandwidth_mhz=1.0
+        )
+
+        records = predictor.generate_simulated_history(
+            station_id='test_station',
+            freq_min=1e9,
+            freq_max=1.005e9,
+            hours=24.0
+        )
+
+        result = predictor.predict(records, 'test_station', freq_min=1e9, freq_max=1.005e9)
+
+        assert result is not None
+
+        output = render_prediction_heatmap(result, use_color=False, width=50, height=10)
+
+        assert 'Prediction Heatmap' in output
+        assert 'MHz' in output
+
+    def test_prediction_render_with_color(self):
+        from spectrum_monitor.backend.spectrum_prediction import SpectrumPredictor
+        from spectrum_monitor.frontend.formatters import render_prediction_heatmap
+
+        predictor = SpectrumPredictor(
+            prediction_horizon_hours=1.0,
+            time_interval_minutes=5,
+            freq_bandwidth_mhz=1.0
+        )
+
+        records = predictor.generate_simulated_history(
+            station_id='test_station',
+            freq_min=1e9,
+            freq_max=1.005e9,
+            hours=24.0
+        )
+
+        result = predictor.predict(records, 'test_station', freq_min=1e9, freq_max=1.005e9)
+
+        assert result is not None
+
+        output = render_prediction_heatmap(result, use_color=True, width=50, height=10)
+
+        assert '\033[' in output
+        assert 'Probability' in output
+
+    def test_prediction_summary(self):
+        from spectrum_monitor.backend.spectrum_prediction import SpectrumPredictor
+        from spectrum_monitor.frontend.formatters import render_prediction_summary
+
+        predictor = SpectrumPredictor(
+            prediction_horizon_hours=1.0,
+            time_interval_minutes=5,
+            freq_bandwidth_mhz=1.0
+        )
+
+        records = predictor.generate_simulated_history(
+            station_id='test_station',
+            freq_min=1e9,
+            freq_max=1.005e9,
+            hours=24.0
+        )
+
+        result = predictor.predict(records, 'test_station', freq_min=1e9, freq_max=1.005e9)
+
+        assert result is not None
+
+        summary = render_prediction_summary(result)
+
+        assert 'Prediction Summary' in summary
+        assert 'Mean Probability' in summary
+        assert 'Risk Assessment' in summary
+
+    def test_empty_prediction(self):
+        from spectrum_monitor.backend.spectrum_prediction import SpectrumPredictor
+
+        predictor = SpectrumPredictor()
+
+        result = predictor.predict([], 'test')
+        assert result is None
+
+    def test_occupancy_time_series_len(self):
+        from spectrum_monitor.backend.spectrum_prediction import OccupancyTimeSeries
+
+        ts = OccupancyTimeSeries(
+            station_id='test',
+            frequency_band=(1e9, 1.001e9),
+            center_frequency=1.0005e9,
+            bandwidth=1e6,
+            timestamps=[1, 2, 3],
+            occupancy_ratios=[0.1, 0.5, 0.3]
+        )
+
+        assert len(ts) == 3
+
+    def test_band_prediction_properties(self):
+        from spectrum_monitor.backend.spectrum_prediction import BandPrediction
+
+        bp = BandPrediction(
+            center_frequency=1e9,
+            bandwidth=1e6,
+            freq_start=999.5e6,
+            freq_end=1000.5e6,
+            timestamps=[1, 2, 3],
+            occupancy_probabilities=np.array([0.1, 0.5, 0.9]),
+            lower_bound=np.array([0.0, 0.3, 0.7]),
+            upper_bound=np.array([0.2, 0.7, 1.0])
+        )
+
+        assert abs(bp.average_probability - 0.5) < 0.01
+        assert abs(bp.peak_probability - 0.9) < 0.01
+
+
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

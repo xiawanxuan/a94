@@ -328,3 +328,44 @@ class PostgresStorage:
             """, (start_time, end_time))
             row = cur.fetchone()
             return dict(row) if row else {}
+
+    def get_occupancy_history(self,
+                              station_id: Optional[str] = None,
+                              hours: float = 24.0,
+                              freq_min: Optional[float] = None,
+                              freq_max: Optional[float] = None,
+                              limit: Optional[int] = None) -> List[Dict]:
+        end_time = int(time.time() * 1e9)
+        start_time = end_time - int(hours * 3600 * 1e9)
+
+        query = "SELECT * FROM spectrum_occupancy WHERE timestamp >= %s AND timestamp <= %s"
+        params = [start_time, end_time]
+
+        if station_id:
+            query += " AND station_id = %s"
+            params.append(station_id)
+
+        if freq_min:
+            query += " AND freq_max >= %s"
+            params.append(freq_min)
+
+        if freq_max:
+            query += " AND freq_min <= %s"
+            params.append(freq_max)
+
+        query += " ORDER BY timestamp ASC"
+
+        if limit:
+            query += " LIMIT %s"
+            params.append(limit)
+
+        with self.cursor() as cur:
+            cur.execute(query, params)
+            results = []
+            for row in cur.fetchall():
+                data = dict(row)
+                if data.get('bands'):
+                    if isinstance(data['bands'], str):
+                        data['bands'] = json.loads(data['bands'])
+                results.append(data)
+            return results

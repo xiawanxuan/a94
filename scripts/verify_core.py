@@ -297,6 +297,65 @@ def test_multipath_mitigation():
     print("  OK: Multipath mitigation working")
 
 
+def test_spectrum_prediction():
+    print("--- Test Spectrum Prediction ---")
+    from spectrum_monitor.backend.spectrum_prediction import (
+        SpectrumPredictor, PROPHET_AVAILABLE, OccupancyTimeSeries, BandPrediction
+    )
+    from spectrum_monitor.frontend.formatters import (
+        render_prediction_heatmap, render_prediction_summary
+    )
+
+    predictor = SpectrumPredictor(
+        prediction_horizon_hours=1.0,
+        time_interval_minutes=5,
+        freq_bandwidth_mhz=1.0
+    )
+
+    freq_min = 1e9
+    freq_max = 1.005e9
+
+    print(f"  Generating 24h simulated history ({freq_min/1e9:.3f}-{freq_max/1e9:.3f} GHz)...")
+
+    records = predictor.generate_simulated_history(
+        station_id='verify_station',
+        freq_min=freq_min,
+        freq_max=freq_max,
+        hours=24.0
+    )
+    assert len(records) > 0, f"No simulated records generated"
+    print(f"  Generated {len(records)} data points")
+
+    start = time.time()
+    result = predictor.predict(records, 'verify_station', freq_min=freq_min, freq_max=freq_max)
+    elapsed = time.time() - start
+
+    assert result is not None, "Prediction returned None"
+    assert len(result.band_predictions) > 0, "No band predictions"
+    assert result.num_future_steps > 0, "No future steps"
+
+    print(f"  Prediction completed in {elapsed:.2f}s")
+    print(f"  Bands: {len(result.band_predictions)}, Steps: {result.num_future_steps}")
+    print(f"  Prophet available: {PROPHET_AVAILABLE}")
+
+    freqs, timestamps, heatmap = result.get_heatmap_data()
+    assert heatmap.shape[0] == len(freqs), "Heatmap freq dimension mismatch"
+    assert heatmap.shape[1] == len(timestamps), "Heatmap time dimension mismatch"
+
+    summary = render_prediction_summary(result)
+    assert 'Prediction Summary' in summary
+
+    heatmap_no_color = render_prediction_heatmap(result, use_color=False, width=50, height=10)
+    assert 'Prediction Heatmap' in heatmap_no_color
+
+    heatmap_color = render_prediction_heatmap(result, use_color=True, width=50, height=10)
+    assert '\033[' in heatmap_color, "No ANSI codes in colored output"
+
+    print(f"  Heatmap dimensions: {heatmap.shape}")
+    print(f"  Summary and heatmap rendering OK")
+    print("  OK: Spectrum prediction working")
+
+
 def main():
     print("=" * 60)
     print("  Spectrum Monitor - Core Functionality Verification")
@@ -315,6 +374,8 @@ def main():
         test_tdoa_localization()
         print()
         test_multipath_mitigation()
+        print()
+        test_spectrum_prediction()
         print()
         print("=" * 60)
         print("  ALL TESTS PASSED ✓")

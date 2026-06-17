@@ -17,6 +17,7 @@ from .formatters import (
     render_psd_plot, render_heatmap, render_occupancy_table,
     render_interference_table, render_localization_result,
     render_station_table, render_progress_bar,
+    render_prediction_heatmap, render_prediction_summary,
     format_frequency, format_power, format_timestamp
 )
 from .report import generate_markdown_report
@@ -293,6 +294,103 @@ def spectrum_heatmap(file_paths, time_bins, freq_bins, width, height):
         sys.exit(1)
 
     click.echo("\n" + render_heatmap(heatmap, width=width, height=height))
+
+
+@spectrum.command('predict')
+@click.option('--station-id', default=None, help='Station ID (uses aggregated data if omitted)')
+@click.option('--hours', type=float, default=24.0, help='Hours of historical data to use')
+@click.option('--horizon', type=float, default=1.0, help='Prediction horizon in hours')
+@click.option('--interval', type=int, default=5, help='Time interval in minutes for prediction')
+@click.option('--bandwidth-mhz', type=float, default=1.0, help='Frequency bandwidth per band in MHz')
+@click.option('--freq-min', type=float, default=None, help='Minimum frequency in Hz')
+@click.option('--freq-max', type=float, default=None, help='Maximum frequency in Hz')
+@click.option('--simulate', is_flag=True, help='Use simulated data instead of database')
+@click.option('--no-color', is_flag=True, help='Disable colored output')
+@click.option('--show-confidence', is_flag=True, help='Show 95%% confidence intervals')
+@click.option('--width', type=int, default=100, help='Heatmap width')
+@click.option('--height', type=int, default=25, help='Heatmap height')
+@click.option('--summary/--no-summary', default=True, help='Show prediction summary')
+def spectrum_predict(station_id, hours, horizon, interval, bandwidth_mhz,
+                     freq_min, freq_max, simulate, no_color, show_confidence,
+                     width, height, summary):
+    """Predict future spectrum occupancy using Prophet model"""
+    from ..backend.spectrum_prediction import SpectrumPredictor, PROPHET_AVAILABLE
+
+    if not PROPHET_AVAILABLE:
+        click.echo("⚠ Prophet not installed, using statistical fallback model")
+        click.echo("  Install prophet for better predictions: pip install prophet")
+
+    predictor = SpectrumPredictor(
+        prediction_horizon_hours=horizon,
+        time_interval_minutes=interval,
+        freq_bandwidth_mhz=bandwidth_mhz
+    )
+
+    occupancy_records = []
+
+    if simulate:
+        click.echo(f"Generating simulated {hours}h history for prediction...")
+        f_min = freq_min or config.freq_min
+        f_max = freq_max or (config.freq_min + 10e6)
+        occupancy_records = predictor.generate_simulated_history(
+            station_id=station_id or 'sim_station',
+            freq_min=f_min,
+            freq_max=f_max,
+            hours=hours
+        )
+        click.echo(f"  Generated {len(occupancy_records)} simulated data points")
+    else:
+        storage = _get_storage()
+        if not storage:
+            click.echo("✗ Database not available. Use --simulate for demo mode.", err=True)
+            sys.exit(1)
+
+        try:
+            click.echo(f"Loading {hours}h occupancy history from database...")
+            occupancy_records = storage.get_occupancy_history(
+                station_id=station_id,
+                hours=hours,
+                freq_min=freq_min,
+                freq_max=freq_max
+            )
+            click.echo(f"  Loaded {len(occupancy_records)} records")
+        finally:
+            storage.close()
+
+        if not occupancy_records:
+            click.echo("✗ No occupancy data found. Import data first or use --simulate.", err=True)
+            sys.exit(1)
+
+    click.echo(f"\nRunning Prophet prediction (horizon={horizon}h, interval={interval}min, "
+               f"bands={bandwidth_mhz}MHz)...")
+
+    start = time.time()
+    result = predictor.predict(
+        occupancy_records,
+        station_id=station_id or 'aggregated',
+        freq_min=freq_min,
+        freq_max=freq_max
+    )
+    elapsed = time.time() - start
+
+    if result is None:
+        click.echo("✗ Prediction failed. No occupancy data available.", err=True)
+        sys.exit(1)
+
+    click.echo(f"  Prediction completed in {elapsed:.2f}s")
+    click.echo(f"  {len(result.band_predictions)} bands predicted, "
+               f"{result.num_future_steps} future steps")
+
+    if summary:
+        click.echo("\n" + render_prediction_summary(result))
+
+    click.echo("\n" + render_prediction_heatmap(
+        result,
+        width=width,
+        height=height,
+        use_color=not no_color,
+        show_confidence=show_confidence
+    ))
 
 
 @cli.group()
